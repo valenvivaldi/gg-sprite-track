@@ -1,20 +1,55 @@
-name: Build Sprite Tracker
+name: Build & Release Sprite Tracker
 
-# Compila el ejecutable en Windows y macOS.
-# - En cada push a main: sube los binarios como "artifacts" (descargables desde la pestaña Actions).
-# - Al crear un tag vX.Y.Z: ademas publica un Release con los binarios adjuntos.
+# En cada push a main:
+#   1) 'version' calcula la proxima version (auto-incrementa el patch del ultimo
+#      tag vX.Y.Z), crea el tag y lo pushea.
+#   2) 'build' compila el .exe (Windows) y el .app (macOS).
+#   3) cada build publica su binario en el Release de esa version.
+# Tambien se puede lanzar a mano con "Run workflow" (workflow_dispatch).
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
-  workflow_dispatch:   # permite lanzarlo a mano desde la web
+  workflow_dispatch:
 
 permissions:
-  contents: write   # necesario para crear Releases con GITHUB_TOKEN
+  contents: write   # crear tags y Releases con GITHUB_TOKEN
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # necesitamos todos los tags para calcular la version
+
+      - id: bump
+        shell: bash
+        run: |
+          latest=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+          if [ -z "$latest" ]; then
+            next="v1.0.0"
+          else
+            ver=${latest#v}
+            IFS=. read -r a b c <<< "$ver"
+            next="v${a}.${b}.$((c+1))"
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "Ultimo tag: ${latest:-ninguno}  ->  nueva version: $next"
+
+      - name: Crear y pushear tag
+        run: |
+          git tag ${{ steps.bump.outputs.version }}
+          git push origin ${{ steps.bump.outputs.version }}
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -22,11 +57,9 @@ jobs:
           - os: windows-latest
             name: windows
             icon: water.ico
-            ext: ".exe"
           - os: macos-latest
             name: macos
             icon: water.icns
-            ext: ".app"
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -65,8 +98,8 @@ jobs:
           name: SpriteTracker-${{ matrix.name }}
           path: dist/*.zip
 
-      - name: Publicar Release (solo en tags)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publicar en el Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.version }}
           files: dist/*.zip
