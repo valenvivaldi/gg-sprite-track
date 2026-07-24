@@ -10,6 +10,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:   # permite lanzarlo a mano desde la web
 
+permissions:
+  contents: write   # necesario para crear Releases con GITHUB_TOKEN
+
 jobs:
   build:
     strategy:
