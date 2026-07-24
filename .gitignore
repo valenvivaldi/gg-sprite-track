@@ -1,0 +1,14 @@
+# datos generados / privados
+session.txt
+state.json
+catalog.json
+icons/
+water_icon.png
+water.iconset/
+
+# artefactos de build
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc

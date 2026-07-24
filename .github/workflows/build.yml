@@ -1,0 +1,69 @@
+name: Build Sprite Tracker
+
+# Compila el ejecutable en Windows y macOS.
+# - En cada push a main: sube los binarios como "artifacts" (descargables desde la pestaña Actions).
+# - Al crear un tag vX.Y.Z: ademas publica un Release con los binarios adjuntos.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:   # permite lanzarlo a mano desde la web
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            icon: water.ico
+            ext: ".exe"
+          - os: macos-latest
+            name: macos
+            icon: water.icns
+            ext: ".app"
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pillow cryptography
+
+      - name: Compilar
+        run: >
+          pyinstaller --noconfirm --clean --windowed --onefile
+          --name "Sprite Tracker"
+          --icon ${{ matrix.icon }}
+          --hidden-import PIL._tkinter_finder
+          sprite_tracker.py
+
+      - name: Empaquetar (zip)
+        shell: bash
+        run: |
+          cd dist
+          if [ "${{ matrix.name }}" = "macos" ]; then
+            zip -r "SpriteTracker-macos.zip" "Sprite Tracker.app"
+          else
+            7z a "SpriteTracker-windows.zip" "Sprite Tracker.exe"
+          fi
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpriteTracker-${{ matrix.name }}
+          path: dist/*.zip
+
+      - name: Publicar Release (solo en tags)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
