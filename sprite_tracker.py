@@ -142,6 +142,19 @@ def load_catalog():
     return None
 
 
+# Etiqueta visible -> valor de "variant" en el catalogo
+VARIANT_LABELS = {
+    "base": "Base",
+    "candy": "Gummy",
+    "galaxy": "Galaxy",
+    "gold": "Gold",
+    "holofoil": "Holofoil",
+    "gem": "Gem",
+    "cube": "Cube",
+    "quack": "Quack",
+}
+
+
 # --------------------------------------------------------------------------
 # Estado propio (que tengo / que tengo masterizado)
 # --------------------------------------------------------------------------
@@ -369,6 +382,11 @@ def run_gui():
     group_combo = ttk.Combobox(top, textvariable=group_var, width=16, state="readonly")
     group_combo.pack(side="left", pady=8)
 
+    tk.Label(top, text="Estilo:", bg="#1b1d29", fg="#cfd2e0").pack(side="left", padx=(12, 4))
+    variant_var = tk.StringVar(value="Todos")
+    variant_combo = ttk.Combobox(top, textvariable=variant_var, width=14, state="readonly")
+    variant_combo.pack(side="left", pady=8)
+
     tk.Label(top, text="Estado:", bg="#1b1d29", fg="#cfd2e0").pack(side="left", padx=(12, 4))
     status_var = tk.StringVar(value="Todos")
     status_combo = ttk.Combobox(
@@ -425,8 +443,19 @@ def run_gui():
     canvas.bind_all("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
     canvas.bind_all("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
 
-    status_bar = tk.Label(root, text="", bg="#1b1d29", fg="#9aa0b5", anchor="w")
-    status_bar.pack(fill="x", side="bottom")
+    bottom = tk.Frame(root, bg="#1b1d29")
+    bottom.pack(fill="x", side="bottom")
+
+    status_bar = tk.Label(bottom, text="", bg="#1b1d29", fg="#9aa0b5", anchor="w")
+    status_bar.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+    tk.Label(bottom, text="Columnas:", bg="#1b1d29", fg="#cfd2e0").pack(side="left", padx=(12, 4))
+    cols_var = tk.IntVar(value=6)
+    cols_spin = tk.Spinbox(bottom, from_=1, to=16, width=3, textvariable=cols_var,
+                           state="readonly", justify="center",
+                           bg="#2a2d3f", fg="#e8eaf5", buttonbackground="#2a2d3f",
+                           readonlybackground="#2a2d3f", highlightthickness=0, relief="flat")
+    cols_spin.pack(side="left", padx=(0, 10), pady=4)
 
     # ---------------- logica de estado ----------------
     def st(sid):
@@ -507,15 +536,15 @@ def run_gui():
         w["name"].configure(bg=w["frame"].cget("bg"))
         w["meta"].configure(bg=w["frame"].cget("bg"))
 
-    COLS = 6
-
     def build_grid():
+        cols = max(1, cols_var.get())
         for child in grid_frame.winfo_children():
             child.destroy()
         card_widgets.clear()
 
         q = search_var.get().strip().lower()
         grp = group_var.get()
+        var = variant_var.get()
         stt = status_var.get()
 
         items = []
@@ -524,6 +553,8 @@ def run_gui():
                 continue
             if grp != "Todos" and c["parent"] != grp:
                 continue
+            if var != "Todos" and VARIANT_LABELS.get(c["variant"], c["variant"].title()) != var:
+                continue
             if q and q not in c["name"].lower():
                 continue
             s = st(c["id"])
@@ -531,21 +562,29 @@ def run_gui():
                 continue
             if stt == "No tengo" and s["owned"]:
                 continue
-            if stt == "Masterizados" and not s["mastered"]:
+            # Los filtros de master solo aplican sobre los que tengo
+            if stt == "Masterizados" and not (s["owned"] and s["mastered"]):
                 continue
-            if stt == "Sin masterizar" and s["mastered"]:
+            if stt == "Sin masterizar" and not (s["owned"] and not s["mastered"]):
                 continue
             items.append(c)
 
-        for i in range(COLS):
-            grid_frame.columnconfigure(i, weight=1, uniform="col")
+        prev_cols, _ = grid_frame.grid_size()
+        for i in range(max(prev_cols, cols)):
+            if i < cols:
+                grid_frame.columnconfigure(i, weight=1, uniform="col")
+            else:
+                grid_frame.columnconfigure(i, weight=0, uniform="")
 
         for idx, c in enumerate(items):
-            r, col = divmod(idx, COLS)
+            r, col = divmod(idx, cols)
             make_card(c, r, col)
 
         status_bar.configure(text=f"Mostrando {len(items)} sprites")
         on_grid_config()
+        # al cambiar los filtros volvemos arriba (tras recalcular el scrollregion)
+        canvas.yview_moveto(0)
+        canvas.after_idle(lambda: canvas.yview_moveto(0))
 
     def make_card(c, r, col):
         sid = c["id"]
@@ -635,6 +674,9 @@ def run_gui():
     def populate_groups():
         groups = sorted({c["parent"] for c in catalog if not c["unreleased"]}) if catalog else []
         group_combo.configure(values=["Todos"] + groups)
+        variants = sorted({c["variant"] for c in catalog if not c["unreleased"]}) if catalog else []
+        labels = [VARIANT_LABELS.get(v, v.title()) for v in variants]
+        variant_combo.configure(values=["Todos"] + labels)
 
     # ---------------- cuenta / sincronizacion ----------------
     def set_conn(logged, msg=None):
@@ -751,7 +793,9 @@ def run_gui():
     # eventos de filtros
     search_var.trace_add("write", lambda *_: build_grid())
     group_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
+    variant_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
     status_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
+    cols_spin.configure(command=lambda: build_grid())
 
     # ---------------- arranque ----------------
     def startup():
