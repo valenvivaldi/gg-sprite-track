@@ -24,7 +24,7 @@ import urllib.request
 BASE = "https://fortnite.gg"
 SPRITES_URL = BASE + "/sprites"
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36")
+      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36")
 
 if getattr(sys, "frozen", False):
     # empaquetado (PyInstaller): datos en carpeta de usuario siempre escribible
@@ -33,6 +33,7 @@ if getattr(sys, "frozen", False):
 else:
     HERE = os.path.dirname(os.path.abspath(__file__))
 CATALOG_PATH = os.path.join(HERE, "catalog.json")
+SEASONS_PATH = os.path.join(HERE, "seasons.json")
 STATE_PATH = os.path.join(HERE, "state.json")
 ICON_DIR = os.path.join(HERE, "icons")
 
@@ -61,9 +62,35 @@ def _http_get(url, timeout=25):
     return urllib.request.urlopen(req, timeout=timeout).read()
 
 
-def fetch_catalog():
-    """Descarga y parsea el catalogo de sprites desde la web."""
-    html = _http_get(SPRITES_URL).decode("utf-8", "replace")
+def _is_challenge(html):
+    """True si la respuesta es la pagina de verificacion de Cloudflare."""
+    low = html.lower()
+    return ("sprite-card" not in html) and (
+        "security check" in low or "just a moment" in low
+        or "un momento" in low or "cf-challenge" in low or "cf_chl" in low
+    )
+
+
+_SEASON_FILTER_RE = re.compile(
+    r"data-sprite-season='(\d+)'[^>]*>([^<]+)<")
+
+
+def parse_season_labels(html):
+    """{41: 'C7 S3', ...} leido del bloque #sprites-season-filters de la web."""
+    return {int(n): lbl.strip() for n, lbl in _SEASON_FILTER_RE.findall(html)}
+
+
+def fetch_catalog(cookie=""):
+    """Descarga y parsea el catalogo de sprites desde la web.
+
+    Si se pasa cookie (la de tu navegador) la peticion va autenticada; hace
+    falta cuando Cloudflare exige el 'security check' para visitas anonimas.
+    """
+    if cookie:
+        req = _auth_request(SPRITES_URL, cookie)
+        html = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "replace")
+    else:
+        html = _http_get(SPRITES_URL).decode("utf-8", "replace")
     cards = []
     # Cada tarjeta empieza con <div class='sprite-card ...' ...> (logueado anade owned/mastered)
     for m in re.finditer(r"<div class='sprite-card[^']*'([^>]*)>", html):
@@ -84,12 +111,23 @@ def fetch_catalog():
             "parent": attrs.get("parent", ""),
             "rarity": attrs.get("rarity", ""),
             "variant": attrs.get("variant", ""),
+            "season": int(attrs["season"]) if attrs.get("season", "").isdigit() else None,
             "unreleased": attrs.get("unreleased", "0") == "1",
             "drop": drop,
             "icon": icon_m.group(1) if icon_m else "",
         })
     if not cards:
+        if _is_challenge(html):
+            raise RuntimeError(
+                "fortnite.gg pide un 'security check' de Cloudflare.\n"
+                "Abri https://fortnite.gg/sprites en Chrome, completa el check y\n"
+                "pulsa 'Conectar cuenta' para leer la cookie del navegador."
+            )
         raise RuntimeError("No se encontro ningun sprite en la pagina.")
+    labels = parse_season_labels(html)
+    if labels:
+        with open(SEASONS_PATH, "w", encoding="utf-8") as f:
+            json.dump(labels, f, ensure_ascii=False, indent=1)
     cards.sort(key=lambda c: c["id"])
     with open(CATALOG_PATH, "w", encoding="utf-8") as f:
         json.dump(cards, f, ensure_ascii=False, indent=1)
@@ -140,6 +178,24 @@ def load_catalog():
         with open(CATALOG_PATH, encoding="utf-8") as f:
             return json.load(f)
     return None
+
+
+def load_seasons():
+    """{41: 'C7 S3', ...} guardado por fetch_catalog (o {} si no hay)."""
+    if os.path.exists(SEASONS_PATH):
+        with open(SEASONS_PATH, encoding="utf-8") as f:
+            return {int(k): v for k, v in json.load(f).items()}
+    return {}
+
+
+def season_label(n, labels):
+    """Etiqueta visible de una temporada ('C7 S4', o 'S41' si no la conocemos)."""
+    if n is None:
+        return "Sin temporada"
+    return labels.get(n, f"S{n}")
+
+
+ALL_SEASONS = "Todas"
 
 
 # Etiqueta visible -> valor de "variant" en el catalogo
@@ -357,6 +413,7 @@ def run_gui():
 
     state = load_state()
     catalog = load_catalog()
+    seasons = load_seasons()
     images = {}          # id -> PhotoImage (cache)
     card_widgets = {}    # id -> dict de widgets
     session = {"cookie": load_cookie(), "logged": False}
@@ -376,6 +433,11 @@ def run_gui():
     search_var = tk.StringVar()
     search_entry = tk.Entry(top, textvariable=search_var, width=22)
     search_entry.pack(side="left", pady=8)
+
+    tk.Label(top, text="Temporada:", bg="#1b1d29", fg="#cfd2e0").pack(side="left", padx=(12, 4))
+    season_var = tk.StringVar()
+    season_combo = ttk.Combobox(top, textvariable=season_var, width=12, state="readonly")
+    season_combo.pack(side="left", pady=8)
 
     tk.Label(top, text="Grupo:", bg="#1b1d29", fg="#cfd2e0").pack(side="left", padx=(12, 4))
     group_var = tk.StringVar(value="Todos")
@@ -462,7 +524,12 @@ def run_gui():
         return state.setdefault(str(sid), {"owned": False, "mastered": False})
 
     def update_counts():
+        # los contadores siguen la temporada seleccionada (como hace la web)
+        sea = season_var.get()
         released = [c for c in catalog if not c["unreleased"]] if catalog else []
+        if sea and sea != ALL_SEASONS:
+            released = [c for c in released
+                        if season_label(c.get("season"), seasons) == sea]
         total = len(released)
         owned = sum(1 for c in released if st(c["id"])["owned"])
         mastered = sum(1 for c in released if st(c["id"])["mastered"])
@@ -544,12 +611,15 @@ def run_gui():
 
         q = search_var.get().strip().lower()
         grp = group_var.get()
+        sea = season_var.get()
         var = variant_var.get()
         stt = status_var.get()
 
         items = []
         for c in catalog:
             if c["unreleased"]:
+                continue
+            if sea and sea != ALL_SEASONS and season_label(c.get("season"), seasons) != sea:
                 continue
             if grp != "Todos" and c["parent"] != grp:
                 continue
@@ -644,7 +714,7 @@ def run_gui():
         def worker():
             try:
                 status_bar.configure(text="Descargando catalogo...")
-                cat = fetch_catalog()
+                cat = fetch_catalog(session["cookie"])
                 def prog(i, total, name):
                     status_bar.configure(text=f"Iconos {i}/{total}: {name}")
                 download_icons(cat, prog)
@@ -653,8 +723,9 @@ def run_gui():
                 root.after(0, lambda: fail(e))
 
         def finish(cat):
-            nonlocal catalog
+            nonlocal catalog, seasons
             catalog = cat
+            seasons = load_seasons()   # fetch_catalog reescribe seasons.json
             images.clear()
             populate_groups()
             build_grid()
@@ -671,7 +742,22 @@ def run_gui():
 
     refresh_btn.configure(command=do_refresh)
 
+    def populate_seasons():
+        nums = sorted({c.get("season") for c in catalog if c.get("season") is not None},
+                      reverse=True) if catalog else []
+        if not nums:
+            season_combo.configure(values=[ALL_SEASONS])
+            season_var.set(ALL_SEASONS)
+            return
+        labels = [season_label(n, seasons) for n in nums]
+        # ultima temporada, luego "Todas", luego las anteriores (mas nueva primero)
+        values = [labels[0], ALL_SEASONS] + labels[1:]
+        season_combo.configure(values=values)
+        if season_var.get() not in values:
+            season_var.set(labels[0])
+
     def populate_groups():
+        populate_seasons()
         groups = sorted({c["parent"] for c in catalog if not c["unreleased"]}) if catalog else []
         group_combo.configure(values=["Todos"] + groups)
         variants = sorted({c["variant"] for c in catalog if not c["unreleased"]}) if catalog else []
@@ -792,6 +878,7 @@ def run_gui():
 
     # eventos de filtros
     search_var.trace_add("write", lambda *_: build_grid())
+    season_combo.bind("<<ComboboxSelected>>", lambda *_: (build_grid(), update_counts()))
     group_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
     variant_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
     status_combo.bind("<<ComboboxSelected>>", lambda *_: build_grid())
@@ -809,10 +896,12 @@ def run_gui():
                 c["icon"] and not os.path.exists(os.path.join(ICON_DIR, c["icon"].split("/")[-1]))
                 for c in catalog
             )
+            # catalogo de una version anterior: sin temporadas -> hay que rebajarlo
+            stale = not any("season" in c for c in catalog)
             populate_groups()
             build_grid()
             update_counts()
-            if missing:
+            if missing or stale:
                 do_refresh()
             else:
                 status_bar.configure(text="Listo.")
@@ -830,7 +919,7 @@ def run_gui():
 def main():
     if "--fetch" in sys.argv:
         # modo consola: solo actualiza catalogo + iconos
-        cat = fetch_catalog()
+        cat = fetch_catalog(load_cookie())
         print(f"Catalogo: {len(cat)} sprites -> {CATALOG_PATH}")
         download_icons(cat, lambda i, t, n: print(f"\rIconos {i}/{t}", end=""))
         print("\nHecho.")
